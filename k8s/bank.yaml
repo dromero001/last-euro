@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: Service
+metadata: {name: bank}
+spec:
+  selector: {app: bank}
+  ports: [{port: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: bank}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {app: bank}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: bank}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: bank}}
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  template:
+    metadata:
+      labels: {app: bank}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/path: /actuator/prometheus}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: bank
+          image: last-euro
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080}]
+          env:
+            - {name: SPRING_PROFILES_ACTIVE, value: demo}
+            - {name: SERVER_ADDRESS, value: 0.0.0.0}
+            - {name: SPRING_DATASOURCE_URL, value: "jdbc:postgresql://postgres/books"}
+            - {name: SPRING_DATASOURCE_USERNAME, valueFrom: {secretKeyRef: {name: books, key: user}}}
+            - {name: SPRING_DATASOURCE_PASSWORD, valueFrom: {secretKeyRef: {name: books, key: password}}}
+            - {name: SPRING_DATA_REDIS_HOST, value: redis}
+            - {name: LASTEURO_ATTEMPTSPERMINUTE, value: "100000"}
+          # it takes a while to start, and killing it for that would only make it start again
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 60
+          # alive does not ask about the database: restarting the bank does not fix PostgreSQL
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8080}
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: 8080}
+            periodSeconds: 3
+          # time for the cluster to stop sending purchases here before it closes
+          lifecycle: {preStop: {sleep: {seconds: 5}}}
+          resources:
+            requests: {cpu: 250m, memory: 384Mi}
+            limits: {memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

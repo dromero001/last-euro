@@ -1,0 +1,6 @@
+resources: [postgres.yaml, redis.yaml, bank.yaml]
+namespace: last-euro
+secretGenerator:
+  # Invented, for a cluster that only exists to be tried. A real one would bring it from outside the repository
+  - name: books
+    literals: [user=app, password=invented]
