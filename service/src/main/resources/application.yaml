@@ -8,13 +8,20 @@ spring:
     hikari:
       maximum-pool-size: 10
       connection-timeout: 2000
-      # Whoever queues for a busy account gives its connection back in time, so one account cannot stop all the others
-      data-source-properties.options: -c lock_timeout=1500
+      data-source-properties:
+        # Whoever waits for an account that another copy has gives its connection back; and if this machine dies in the middle, PostgreSQL lets go of
+        # what it held in seconds, and not when the network gives up on it, which can take two hours
+        options: -c lock_timeout=1500 -c idle_in_transaction_session_timeout=5000 -c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3
+        # And if the one that dies is PostgreSQL, we do not wait for it for ever
+        socketTimeout: 10
+        tcpKeepAlive: true
   data.redis:
     host: localhost
     timeout: 50ms
     connect-timeout: 200ms
   mvc.problemdetails.enabled: true
+  # 10.99 cents is somebody mistaking cents for euros
+  jackson.deserialization.accept-float-as-int: false
 
 server:
   address: 127.0.0.1

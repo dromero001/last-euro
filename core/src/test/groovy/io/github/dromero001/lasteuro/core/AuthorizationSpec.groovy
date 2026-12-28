@@ -102,7 +102,8 @@ class AuthorizationSpec extends Specification {
         given:
         def approved = decide(account(100_00), 30_00)
 
-        expect:
+        expect: 'seven days, as we tell shops'
+        approved.authorization().expiresAt() == Instant.parse('2027-01-03T10:00:00Z')
         approved.authorization().expire(approved.account(), NOW + Authorization.HOLD - Duration.ofNanos(1)).authorization().status() == APPROVED
         with(approved.authorization().expire(approved.account(), NOW + Authorization.HOLD)) {
             it.authorization().status() == EXPIRED

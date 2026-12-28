@@ -25,7 +25,7 @@ public record Authorization(UUID id, UUID cardId, UUID accountId, Money amount, 
         FINISHED,
         /** The shop gave up what was left. */
         REVERSED,
-        /** Nobody charged in time. The customer has the money back, but the shop may still turn up. */
+        /** Seven days after the approval, what was not charged goes back to the customer. The shop may still turn up. */
         EXPIRED
     }
 
@@ -43,11 +43,14 @@ public record Authorization(UUID id, UUID cardId, UUID accountId, Money amount, 
                 : amount.isMoreThan(account.available()) ? DeclineReason.NOT_ENOUGH_MONEY
                 : null;
         if (no != null) {
-            return new Change(new Authorization(id, card.id(), account.id(), amount, Money.ZERO, Money.ZERO, Money.ZERO,
-                    Status.DECLINED, no, null), account);
+            return new Change(declined(id, card, amount, no), account);
         }
         return new Change(new Authorization(id, card.id(), account.id(), amount, amount, Money.ZERO, Money.ZERO,
                 Status.APPROVED, null, now.plus(HOLD)), account.hold(amount));
+    }
+
+    public static Authorization declined(UUID id, Card card, Money amount, DeclineReason reason) {
+        return new Authorization(id, card.id(), card.accountId(), amount, Money.ZERO, Money.ZERO, Money.ZERO, Status.DECLINED, reason, null);
     }
 
     /**

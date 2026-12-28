@@ -14,12 +14,13 @@ banco había dicho que sí. ¿Quién paga?
 
 ## Pruebas, no promesas
 
-[`k8s/storm.sh`](k8s/storm.sh) pone tres copias del banco en Kubernetes y envía 20.000 compras, 64 a la vez, de 20 clientes que no pueden pagar la
-mayoría. Mientras tanto mata, sin avisar, dos copias del banco, Redis y PostgreSQL. Las tiendas hacen lo que hacen las tiendas: si no hay respuesta,
-vuelven a preguntar. Llevan sus propias cuentas de lo que se les dijo y, al final, las del banco tienen que ser iguales **al céntimo**. La CI lo
-ejecuta con cada cambio.
+[`k8s/storm.sh`](k8s/storm.sh) pone tres copias del banco en Kubernetes y envía 40.000 compras, 64 a la vez, de 20 clientes: la mitad puede pagarlo todo y la otra
+mitad se queda sin dinero. Mientras tanto mata el banco, Redis y PostgreSQL sin dejar que se despidan, y congela una copia del banco con lo que tuviera bloqueado. Las tiendas hacen lo que
+hacen las tiendas: si no hay respuesta, vuelven a preguntar. Llevan sus propias cuentas de lo que se les dijo y, al final, las del banco tienen que ser iguales **al céntimo**. Si las compras
+acabaron antes que las muertes, o no hubo muchas aprobadas y muchas rechazadas, no vale. La CI lo ejecuta con cada cambio.
 
-También está comprobado que las pruebas se darían cuenta: sin el bloqueo de la cuenta, fallan cuatro de las seis de concurrencia.
+Hemos comprobado a mano que las pruebas se darían cuenta. Sin el bloqueo de la cuenta fallan cuatro de las seis de concurrencia; sin la cola de cada cuenta, una atascada deja sin servicio a las
+demás; y sin el bloqueo de cada compra, una cancelación que se cruza con ella deja dinero retenido.
 
 ## Pruébalo
 

@@ -3,6 +3,7 @@ package io.github.dromero001.lasteuro.service;
 import static io.github.dromero001.lasteuro.service.db.Tables.ACCOUNT;
 import static io.github.dromero001.lasteuro.service.db.Tables.CARD;
 import static io.github.dromero001.lasteuro.service.db.Tables.CARD_AUTHORIZATION;
+import static io.github.dromero001.lasteuro.service.db.Tables.EARLY_REVERSAL;
 import static io.github.dromero001.lasteuro.service.db.Tables.LEDGER_ENTRY;
 import static org.jooq.impl.DSL.sum;
 
@@ -24,6 +25,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
 
 /** Reads and writes the books. Whoever changes an account must have locked it first, in the same transaction. */
@@ -78,9 +80,27 @@ class Books {
         sql.update(CARD).set(CARD.FROZEN, frozen).where(CARD.ID.eq(cardId)).execute();
     }
 
+    /**
+     * From here to the end of the transaction, nobody else deals with this purchase. It is taken before the account's, always, because
+     * a purchase and its cancellation may arrive together and the second one has to see the first.
+     */
+    void lockPurchase(UUID id) {
+        sql.fetch("select pg_advisory_xact_lock({0})", DSL.val(id.getMostSignificantBits() ^ id.getLeastSignificantBits()));
+    }
+
+    void reverseEarly(UUID id) {
+        sql.insertInto(EARLY_REVERSAL).set(EARLY_REVERSAL.AUTHORIZATION_ID, id)
+                .set(EARLY_REVERSAL.REVERSED_AT, clock.instant().atOffset(ZoneOffset.UTC)).onConflictDoNothing().execute();
+    }
+
+    boolean wasReversedEarly(UUID id) {
+        return sql.fetchExists(EARLY_REVERSAL, EARLY_REVERSAL.AUTHORIZATION_ID.eq(id));
+    }
+
     /** What the card has spent or promised today. Money that went back to the customer does not count. */
     Money spentToday(UUID cardId) {
-        BigDecimal cents = sql.select(sum(CARD_AUTHORIZATION.HELD.plus(CARD_AUTHORIZATION.CHARGED))).from(CARD_AUTHORIZATION)
+        BigDecimal cents = sql.select(sum(CARD_AUTHORIZATION.HELD.plus(CARD_AUTHORIZATION.CHARGED)
+                        .minus(CARD_AUTHORIZATION.REFUNDED))).from(CARD_AUTHORIZATION)
                 .where(CARD_AUTHORIZATION.CARD_ID.eq(cardId)).and(CARD_AUTHORIZATION.DECIDED_ON.eq(LocalDate.now(clock)))
                 .fetchSingle().value1();
         return cents == null ? Money.ZERO : Money.ofCents(cents.longValueExact());
@@ -124,30 +144,33 @@ class Books {
                 .where(CARD_AUTHORIZATION.ID.eq(a.id())).execute();
     }
 
-    List<UUID> dueToExpire(Instant now, int atMost) {
+    /** @param after how many of the oldest to leave out */
+    List<UUID> dueToExpire(Instant now, int after, int atMost) {
         return sql.select(CARD_AUTHORIZATION.ID).from(CARD_AUTHORIZATION)
                 .where(CARD_AUTHORIZATION.STATUS.eq(Authorization.Status.APPROVED.name()))
                 .and(CARD_AUTHORIZATION.EXPIRES_AT.le(now.atOffset(ZoneOffset.UTC)))
-                .orderBy(CARD_AUTHORIZATION.EXPIRES_AT).limit(atMost).fetch(CARD_AUTHORIZATION.ID);
+                .orderBy(CARD_AUTHORIZATION.EXPIRES_AT, CARD_AUTHORIZATION.ID).offset(after).limit(atMost).fetch(CARD_AUTHORIZATION.ID);
     }
 
     /** False if this very movement is already in the books. */
-    boolean isNew(UUID id, UUID accountId, UUID authorizationId, Kind kind, Money amount) {
+    boolean isNew(UUID id, UUID accountId, UUID authorizationId, Kind kind, Money amount, Boolean last) {
         LedgerEntryRecord booked = sql.fetchOne(LEDGER_ENTRY, LEDGER_ENTRY.ID.eq(id));
         if (booked == null) {
             return true;
         }
         if (!booked.getAccountId().equals(accountId) || !Objects.equals(booked.getAuthorizationId(), authorizationId)
-                || !booked.getKind().equals(kind.name()) || booked.getAmount() != amount.cents()) {
+                || !booked.getKind().equals(kind.name()) || booked.getAmount() != amount.cents()
+                || !Objects.equals(booked.getLastCharge(), last)) {
             throw new ConflictException(id);
         }
         return false;
     }
 
-    void book(UUID id, UUID accountId, UUID authorizationId, Kind kind, Money amount) {
+    /** @param last if it is a charge, whether the shop said it was the last one */
+    void book(UUID id, UUID accountId, UUID authorizationId, Kind kind, Money amount, Boolean last) {
         sql.insertInto(LEDGER_ENTRY).set(LEDGER_ENTRY.ID, id).set(LEDGER_ENTRY.ACCOUNT_ID, accountId)
                 .set(LEDGER_ENTRY.AUTHORIZATION_ID, authorizationId).set(LEDGER_ENTRY.KIND, kind.name())
-                .set(LEDGER_ENTRY.AMOUNT, amount.cents())
+                .set(LEDGER_ENTRY.AMOUNT, amount.cents()).set(LEDGER_ENTRY.LAST_CHARGE, last)
                 .set(LEDGER_ENTRY.BOOKED_AT, clock.instant().atOffset(ZoneOffset.UTC)).execute();
     }
 

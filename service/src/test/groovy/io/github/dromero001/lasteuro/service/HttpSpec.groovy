@@ -1,15 +1,10 @@
 package io.github.dromero001.lasteuro.service
 
-import groovy.json.JsonOutput
-import groovy.json.JsonSlurper
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import org.springframework.boot.test.web.server.LocalServerPort
+import io.micrometer.core.instrument.MeterRegistry
+import org.springframework.beans.factory.annotation.Autowired
+class HttpSpec extends HttpIntegrationSpec {
 
-class HttpSpec extends IntegrationSpec {
-
-    @LocalServerPort int port
+    @Autowired MeterRegistry metrics
 
     def "a purchase, its charge and a refund"() {
         given:
@@ -67,6 +62,7 @@ class HttpSpec extends IntegrationSpec {
     def "without Redis the bank still answers, and quickly"() {
         given:
         def card = customerWith(100_00)
+        def before = metrics.counter('attempts.not.counted').count()
         REDIS.dockerClient.pauseContainerCmd(REDIS.containerId).exec()
 
         when:
@@ -77,16 +73,10 @@ class HttpSpec extends IntegrationSpec {
         then:
         answer.body.status == 'APPROVED'
         millis < 1_000
+        metrics.counter('attempts.not.counted').count() > before
 
         cleanup:
         REDIS.dockerClient.unpauseContainerCmd(REDIS.containerId).exec()
-    }
-
-    private Map post(String path, Map body) {
-        def request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
-                .header('Content-Type', 'application/json')
-                .POST(HttpRequest.BodyPublishers.ofString(JsonOutput.toJson(body))).build()
-        def response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString())
-        [status: response.statusCode(), body: response.body() ? new JsonSlurper().parseText(response.body()) : null]
+        Thread.sleep(1_100) // until the bank asks Redis again
     }
 }

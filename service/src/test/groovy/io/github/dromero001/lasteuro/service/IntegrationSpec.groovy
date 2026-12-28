@@ -20,6 +20,7 @@ import org.springframework.dao.TransientDataAccessException
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.CannotCreateTransactionException
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.postgresql.PostgreSQLContainer
 import spock.lang.Specification
@@ -67,6 +68,7 @@ abstract class IntegrationSpec extends Specification {
 
     @Autowired CardPayments payments
     @Autowired DSLContext sql
+    @Autowired TransactionTemplate transaction
     @Autowired TestClock clock
 
     protected Card customerWith(long cents, long dailyLimit = 1_000_000_00) {
@@ -98,6 +100,21 @@ abstract class IntegrationSpec extends Specification {
         } finally {
             threads.close()
         }
+    }
+
+    /** Has the account of a customer locked, as another operation would, until it is told to let go. */
+    protected Map holdTheAccountOf(Card card) {
+        def held = new CountDownLatch(1)
+        def letGo = new CountDownLatch(1)
+        def done = Thread.startVirtualThread {
+            transaction.executeWithoutResult {
+                sql.fetch('select * from account where id = ? for update', card.accountId())
+                held.countDown()
+                letGo.await()
+            }
+        }
+        held.await()
+        [release: { -> letGo.countDown(); done.join() }]
     }
 
     /** What a shop does when told "too busy": asks again, with the same id. */

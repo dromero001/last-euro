@@ -12,12 +12,15 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.util.UUID;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -67,7 +70,7 @@ class CardPaymentsController {
         Timer.Sample time = Timer.start(metrics);
         String result = "ERROR";
         try {
-            if (attempts.tooMany(ask.card())) {
+            if (attempts.tooMany(ask.card(), ask.id())) {
                 result = "TOO_MANY_ATTEMPTS";
                 throw new TooManyAttemptsException();
             }
@@ -96,7 +99,7 @@ class CardPaymentsController {
 
     @PostMapping("/authorizations/{id}/reversal")
     Answer reverse(@PathVariable UUID id) {
-        return Answer.of(payments.reverse(id));
+        return payments.reverse(id).map(Answer::of).orElseGet(() -> new Answer(id, "REVERSED", null, 0, 0, 0, 0));
     }
 
     @PutMapping("/cards/{id}/frozen")
@@ -110,12 +113,17 @@ class CardPaymentsController {
     }
 
     @ExceptionHandler
-    ProblemDetail tooMany(TooManyAttemptsException e) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, "Too many attempts with this card. Wait a minute");
+    ResponseEntity<ProblemDetail> tooMany(TooManyAttemptsException e) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).header(HttpHeaders.RETRY_AFTER, "60")
+                .body(ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, "Too many purchases with this card. Wait a minute"));
     }
 
-    /** Nothing was decided. The shop can ask again with the same id: if we did decide and the answer got lost, it gets that answer. */
-    @ExceptionHandler({CannotCreateTransactionException.class, TransientDataAccessException.class})
+    /**
+     * Too busy, or the database went away in the middle and not even we know whether it was done. Either way the shop can ask again with the same
+     * id: if it was done, it gets that answer.
+     */
+    @ExceptionHandler({CannotCreateTransactionException.class, TransactionSystemException.class, TransientDataAccessException.class,
+            DataAccessResourceFailureException.class, RecoverableDataAccessException.class})
     ResponseEntity<ProblemDetail> tooBusy(Exception e) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "1")
                 .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "Too busy. Ask again with the same id"));

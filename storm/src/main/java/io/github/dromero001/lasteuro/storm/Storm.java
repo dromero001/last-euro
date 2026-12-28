@@ -25,20 +25,25 @@ import tools.jackson.databind.json.JsonMapper;
  * Thousands of purchases at once, while somebody kills the servers. It behaves as shops do: whoever gets no answer asks again
  * with the same id. It keeps its own accounts of what it was told, and at the end the bank's must be the same to the cent.
  *
+ * <p>Half of the customers can pay everything and the other half almost nothing, so that until the last moment there are purchases to approve
+ * and to decline. A bank that said no to everybody, or yes, would not pass.
+ *
  * <p>Usage: {@code Storm <url> [purchases] [at once]}
  */
 public final class Storm {
 
     private static final int CUSTOMERS = 20;
-    private static final long EACH_HAS = 500_00;
+    private static final long RICH = 100_000_00;
+    private static final long POOR = 500_00;
     private static final Duration PATIENCE = Duration.ofMinutes(3);
 
-    private record Customer(UUID account, UUID card, AtomicLong charged, AtomicLong held) {
+    private record Customer(UUID account, UUID card, long has, AtomicLong charged, AtomicLong held) {
     }
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build();
     private final JsonMapper json = new JsonMapper();
     private final String url;
+    private final AtomicInteger done = new AtomicInteger();
     private final AtomicInteger retries = new AtomicInteger();
     private final AtomicInteger approved = new AtomicInteger();
     private final AtomicInteger declined = new AtomicInteger();
@@ -57,11 +62,11 @@ public final class Storm {
     private boolean run(int purchases, int atOnce) throws Exception {
         List<Customer> customers = new ArrayList<>();
         for (int i = 0; i < CUSTOMERS; i++) {
-            Customer customer = new Customer(UUID.randomUUID(), UUID.randomUUID(), new AtomicLong(), new AtomicLong());
-            ask("PUT", "/demo/accounts/" + customer.account(), Map.of("card", customer.card(), "cents", EACH_HAS, "dailyLimit", 10 * EACH_HAS));
+            Customer customer = new Customer(UUID.randomUUID(), UUID.randomUUID(), i % 2 == 0 ? RICH : POOR, new AtomicLong(), new AtomicLong());
+            ask("PUT", "/demo/accounts/" + customer.account(), Map.of("card", customer.card(), "cents", customer.has(), "dailyLimit", 10 * RICH));
             customers.add(customer);
         }
-        System.out.printf("%d purchases, %d at once, by %d customers with %d euros each%n", purchases, atOnce, CUSTOMERS, EACH_HAS / 100);
+        System.out.printf("%d purchases, %d at once, by %d customers: half with %d euros and half with %d%n", purchases, atOnce, CUSTOMERS, RICH / 100, POOR / 100);
 
         long start = System.nanoTime();
         Semaphore turn = new Semaphore(atOnce);
@@ -77,6 +82,10 @@ public final class Storm {
                         return null;
                     } finally {
                         turn.release();
+                        int soFar = done.incrementAndGet();
+                        if (soFar % 500 == 0) {
+                            System.out.printf("%d done, %d approved%n", soFar, approved.get());
+                        }
                     }
                 }));
             }
@@ -89,7 +98,11 @@ public final class Storm {
         System.out.printf("%.1f s, %d approved, %d declined, %d requests had to be repeated%n", seconds, approved.get(), declined.get(), retries.get());
         System.out.printf("a decision took %.0f ms (half of them), %.0f ms (99 of 100), repeats included%n",
                 times.get(times.size() / 2) / 1e6, times.get(times.size() * 99 / 100) / 1e6);
-        return check(customers);
+        boolean both = approved.get() > purchases / 4 && declined.get() > purchases / 4;
+        if (!both) {
+            System.out.println("THIS PROVES NOTHING: there should be plenty of approved purchases and plenty of declined ones");
+        }
+        return check(customers) && both;
     }
 
     private void buy(Customer customer, Random random) throws Exception {
@@ -130,10 +143,10 @@ public final class Storm {
             JsonNode books = ask("GET", "/demo/accounts/" + customer.account(), null);
             long balance = books.get("balance").asLong();
             long held = books.get("held").asLong();
-            if (balance != EACH_HAS - customer.charged().get() || held != customer.held().get() || balance < held) {
+            if (balance != customer.has() - customer.charged().get() || held != customer.held().get() || balance < held) {
                 good = false;
                 System.out.printf("WRONG %s: the bank says %d and %d held, the shops say %d and %d%n", customer.account(), balance, held,
-                        EACH_HAS - customer.charged().get(), customer.held().get());
+                        customer.has() - customer.charged().get(), customer.held().get());
             }
         }
         System.out.println(good ? "Every account is right, to the cent" : "THE BOOKS ARE WRONG");

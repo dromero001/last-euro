@@ -14,11 +14,13 @@ charges. The bank had said yes. Who pays?
 
 ## Proof, not promises
 
-[`k8s/storm.sh`](k8s/storm.sh) runs three copies of the bank in Kubernetes and sends 20,000 purchases, 64 at once, by 20 customers who cannot afford
-most of them. Meanwhile it kills, without warning, two copies of the bank, Redis and PostgreSQL. The shops do what shops do: whoever gets no answer
-asks again. They keep their own accounts of what they were told, and at the end the bank's must be the same **to the cent**. CI runs it on every change.
+[`k8s/storm.sh`](k8s/storm.sh) runs three copies of the bank in Kubernetes and sends 40,000 purchases, 64 at once, by 20 customers: half can pay for everything
+and half run out of money. Meanwhile it kills the bank, Redis and PostgreSQL without letting them say goodbye, and freezes one copy of the bank with whatever it had locked. The shops do
+what shops do: whoever gets no answer asks again. They keep their own accounts of what they were told, and at the end the bank's must be the same **to the cent**. If the
+purchases ended before the deaths, or there were not plenty approved and plenty declined, it does not count. CI runs it on every change.
 
-The tests also check that they would notice: without the lock on the account, four of the six concurrency tests fail.
+We have checked by hand that the tests would notice. Without the lock on the account, four of the six concurrency tests fail; without the queue of each account, one that is stuck leaves the
+others without service; and without the lock on each purchase, a cancellation that crosses it leaves money held.
 
 ## Try it
 
